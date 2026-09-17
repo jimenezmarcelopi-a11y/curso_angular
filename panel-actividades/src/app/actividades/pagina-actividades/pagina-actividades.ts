@@ -1,21 +1,25 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { toObservable, takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { debounceTime, of, switchMap } from 'rxjs';
+import { ActividadesApi } from '../../api/actividades-api';
 import { ActividadesService } from '../actividades';
 import { FiltrosActividades } from '../filtros-actividades/filtros-actividades';
 import { ListaActividades } from '../lista-actividades/lista-actividades';
 import { ResumenActividades } from '../resumen-actividades/resumen-actividades';
-import { FiltroEstado, FiltroPrioridad, Prioridad } from '../../modelos/actividad';
+import { Actividad, FiltroEstado, FiltroPrioridad, Prioridad } from '../../modelos/actividad';
 import { PanelSeccion } from '../../compartido/panel-seccion/panel-seccion';
 
 @Component({
   selector: 'app-pagina-actividades',
-  imports: [PanelSeccion, ResumenActividades, FiltrosActividades, ListaActividades],
+  imports: [PanelSeccion, ResumenActividades, FiltrosActividades, ListaActividades, RouterLink],
   templateUrl: './pagina-actividades.html',
   styleUrl: './pagina-actividades.css',
 })
 export class PaginaActividades {
   private readonly orden: Record<Prioridad, number> = { alta: 0, media: 1, baja: 2 };
   private readonly servicio = inject(ActividadesService);
+  private readonly api = inject(ActividadesApi);
   private readonly router = inject(Router);
   private readonly ruta = inject(ActivatedRoute);
 
@@ -28,19 +32,21 @@ export class PaginaActividades {
   protected readonly filtroEstado = computed(() => this.estado() ?? 'todas');
   protected readonly filtroPrioridad = computed(() => this.prioridad() ?? 'todas');
   protected readonly seleccionadaId = signal<number | null>(null);
+  protected readonly resultados = signal<Actividad[] | null>(null);
 
   protected readonly total = this.servicio.total;
   protected readonly pendientes = this.servicio.pendientes;
   protected readonly enProgreso = this.servicio.enProgreso;
   protected readonly completadas = this.servicio.completadas;
   protected readonly porcentaje = this.servicio.porcentaje;
-  protected readonly aviso = this.servicio.aviso;
-  protected readonly sinGuardar = this.servicio.sinGuardar;
+  protected readonly cargando = this.servicio.cargando;
+  protected readonly errorCarga = this.servicio.error;
 
   protected readonly visibles = computed(() => {
     const buscado = this.termino().trim().toLocaleLowerCase('es');
+    const actividades = this.resultados() ?? this.actividades();
 
-    return this.actividades()
+    return actividades
       .filter((actividad) => buscado === '' || actividad.titulo.toLocaleLowerCase('es').includes(buscado))
       .filter((actividad) => this.filtroEstado() === 'todas' || actividad.estado === this.filtroEstado())
       .filter((actividad) => this.filtroPrioridad() === 'todas' || actividad.prioridad === this.filtroPrioridad())
@@ -61,6 +67,16 @@ export class PaginaActividades {
   protected readonly seleccionada = computed(
     () => this.actividades().find((actividad) => actividad.id === this.seleccionadaId()) ?? null,
   );
+
+  constructor() {
+    toObservable(this.termino)
+      .pipe(
+        debounceTime(300),
+        switchMap((termino) => (termino.trim() === '' ? of(null) : this.api.buscar(termino))),
+        takeUntilDestroyed(),
+      )
+      .subscribe((resultados) => this.resultados.set(resultados));
+  }
 
   protected alternarDestacada(id: number): void {
     this.servicio.alternarDestacada(id);
@@ -108,5 +124,9 @@ export class PaginaActividades {
     this.servicio.vaciar();
     this.limpiarFiltros();
     this.seleccionadaId.set(null);
+  }
+
+  protected recargar(): void {
+    this.servicio.cargar();
   }
 }

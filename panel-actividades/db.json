@@ -1,0 +1,28 @@
+{
+  "actividades": [
+    {
+      "id": 1,
+      "task_title": "Revisar el informe",
+      "description": "Comprobar los datos antes de enviarlo.",
+      "priority_level": 3,
+      "is_done": false,
+      "created_at": "2026-09-10T09:00:00.000Z"
+    },
+    {
+      "id": 2,
+      "task_title": "Preparar la reunión",
+      "description": "Reunir los puntos principales.",
+      "priority_level": 2,
+      "is_done": false,
+      "created_at": "2026-09-11T09:00:00.000Z"
+    },
+    {
+      "id": 3,
+      "task_title": "Llamar al proveedor",
+      "description": null,
+      "priority_level": 1,
+      "is_done": true,
+      "created_at": "2026-09-12T09:00:00.000Z"
+    }
+  ]
+}

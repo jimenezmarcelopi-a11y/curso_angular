@@ -1,25 +1,17 @@
 import { computed, inject, Service, signal } from '@angular/core';
-import { AlmacenamientoService } from '../compartido/almacenamiento';
-import { Actividad, EstadoActividad, LIMITES, Prioridad, esColeccionActividades } from '../modelos/actividad';
-
-const CLAVE = 'panel.actividades.v1';
-
-const INICIALES: readonly Actividad[] = [
-  { id: 1, titulo: 'Preparar estructura HTML', estado: 'completada', prioridad: 'alta', creadaEn: '2026-08-10', destacada: false, descripcion: 'Preparar la estructura HTML del tablero.' },
-  { id: 2, titulo: 'Revisar contraste', estado: 'en_progreso', prioridad: 'media', creadaEn: '2026-08-12', destacada: true, descripcion: 'Revisar contraste y accesibilidad visual.' },
-  { id: 3, titulo: 'Practicar TypeScript', estado: 'pendiente', prioridad: 'alta', creadaEn: '2026-08-14', destacada: false, descripcion: 'Practicar los tipos y funciones de TypeScript.' },
-  { id: 4, titulo: 'Comprobar vista estrecha', estado: 'pendiente', prioridad: 'baja', creadaEn: '2026-08-16', destacada: false, descripcion: 'Validar el diseño en pantallas estrechas.' },
-  { id: 5, titulo: 'Ejecutar el build', estado: 'pendiente', prioridad: 'media', creadaEn: '2026-08-18', destacada: false, descripcion: 'Comprobar que el proyecto compila sin errores.' },
-];
+import { catchError, finalize, of, retry, timer } from 'rxjs';
+import { ActividadesApi } from '../api/actividades-api';
+import { mensajeDe } from '../api/mensajes';
+import { Actividad, EstadoActividad, LIMITES, Prioridad } from '../modelos/actividad';
 
 @Service()
 export class ActividadesService {
-  private readonly almacen = inject(AlmacenamientoService);
-  private readonly lista = signal<Actividad[]>(INICIALES.map((a) => ({ ...a })));
+  private readonly api = inject(ActividadesApi);
+  private readonly lista = signal<Actividad[]>([]);
 
   readonly actividades = this.lista.asReadonly();
-  readonly aviso = signal('');
-  readonly sinGuardar = signal(false);
+  readonly cargando = signal(false);
+  readonly error = signal('');
 
   readonly total = computed(() => this.lista().length);
   readonly pendientes = computed(() => this.lista().filter((a) => a.estado === 'pendiente').length);
@@ -29,12 +21,23 @@ export class ActividadesService {
 
   constructor() {
     this.cargar();
+  }
 
-    window.addEventListener('storage', (evento) => {
-      if (evento.key === CLAVE) {
-        this.cargar();
-      }
-    });
+  cargar(): void {
+    this.cargando.set(true);
+    this.error.set('');
+
+    this.api
+      .listar()
+      .pipe(
+        retry({ count: 2, delay: (_, intento) => timer(intento * 300) }),
+        catchError((e: unknown) => {
+          this.error.set(mensajeDe(e));
+          return of<Actividad[]>([]);
+        }),
+        finalize(() => this.cargando.set(false)),
+      )
+      .subscribe((actividades) => this.lista.set(actividades));
   }
 
   buscarPorId(id: number): Actividad | undefined {
@@ -58,7 +61,17 @@ export class ActividadesService {
       destacada: false,
     };
 
-    this.aplicar((actual) => [...actual, nueva]);
+    this.lista.update((actual) => [...actual, nueva]);
+
+    this.api
+      .crear({ titulo: limpio, descripcion: descripcion.trim(), prioridad, completada: false })
+      .pipe(catchError((e: unknown) => this.deshacer(nueva.id, e)))
+      .subscribe((guardada) => {
+        if (guardada) {
+          this.reemplazar(nueva.id, guardada);
+        }
+      });
+
     return nueva;
   }
 
@@ -69,56 +82,43 @@ export class ActividadesService {
       return false;
     }
 
-    this.aplicar((actual) =>
-      actual.map((a) =>
-        a.id === id ? { ...a, titulo: limpio, descripcion: descripcion.trim(), prioridad } : a,
-      ),
-    );
-
+    this.aplicarLocal(id, { titulo: limpio, descripcion: descripcion.trim(), prioridad });
+    this.enviar(id);
     return true;
   }
 
   alternarDestacada(id: number): void {
-    this.aplicar((actual) =>
-      actual.map((a) => (a.id === id ? { ...a, destacada: !a.destacada } : a)),
-    );
+    this.aplicarLocal(id, { destacada: !this.buscarPorId(id)?.destacada });
   }
 
   avanzarEstado(id: number): void {
-    this.aplicar((actual) =>
-      actual.map((a) => (a.id === id ? { ...a, estado: this.siguienteEstado(a.estado) } : a)),
-    );
+    const actividad = this.buscarPorId(id);
+    if (!actividad) return;
+
+    this.aplicarLocal(id, { estado: this.siguienteEstado(actividad.estado) });
+    this.enviar(id);
   }
 
   eliminar(id: number): void {
-    this.aplicar((actual) => actual.filter((a) => a.id !== id));
+    const anterior = this.buscarPorId(id);
+    if (!anterior) return;
+
+    this.lista.update((actual) => actual.filter((a) => a.id !== id));
+
+    this.api
+      .eliminar(id)
+      .pipe(
+        catchError((e: unknown) => {
+          this.error.set(mensajeDe(e));
+          this.lista.update((actual) => [...actual, anterior]);
+          return of(undefined);
+        }),
+      )
+      .subscribe();
   }
 
   vaciar(): void {
-    this.aplicar(() => []);
-  }
-
-  private aplicar(cambio: (actual: Actividad[]) => Actividad[]): void {
-    this.lista.update(cambio);
-    this.guardar();
-  }
-
-  private guardar(): void {
-    this.sinGuardar.set(!this.almacen.guardar(CLAVE, this.lista()));
-  }
-
-  private cargar(): void {
-    if (!this.almacen.existe(CLAVE)) {
-      return;
-    }
-
-    const valor = this.almacen.leer(CLAVE);
-    if (!esColeccionActividades(valor)) {
-      this.aviso.set('Lo que había guardado no se pudo leer. Empiezas con las actividades de ejemplo.');
-      return;
-    }
-
-    this.lista.set(valor.map((a) => ({ ...a })));
+    this.lista().forEach((actividad) => this.eliminar(actividad.id));
   }
 
   private tituloAceptable(limpio: string, salvo: number | null): boolean {
@@ -135,6 +135,40 @@ export class ActividadesService {
 
   private siguienteId(): number {
     return this.lista().reduce((mayor, a) => Math.max(mayor, a.id), 0) + 1;
+  }
+
+  private enviar(id: number): void {
+    const actividad = this.buscarPorId(id);
+    if (!actividad) return;
+
+    this.api
+      .actualizar(id, {
+        titulo: actividad.titulo,
+        descripcion: actividad.descripcion,
+        prioridad: actividad.prioridad,
+        completada: actividad.estado === 'completada',
+      })
+      .pipe(
+        catchError((e: unknown) => {
+          this.error.set(mensajeDe(e));
+          return of(null);
+        }),
+      )
+      .subscribe();
+  }
+
+  private deshacer(id: number, e: unknown) {
+    this.error.set(mensajeDe(e));
+    this.lista.update((actual) => actual.filter((a) => a.id !== id));
+    return of(null);
+  }
+
+  private reemplazar(provisional: number, guardada: Actividad): void {
+    this.lista.update((actual) => actual.map((a) => (a.id === provisional ? guardada : a)));
+  }
+
+  private aplicarLocal(id: number, cambios: Partial<Actividad>): void {
+    this.lista.update((actual) => actual.map((a) => (a.id === id ? { ...a, ...cambios } : a)));
   }
 
   private siguienteEstado(estado: EstadoActividad): EstadoActividad {
